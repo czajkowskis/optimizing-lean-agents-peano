@@ -7,11 +7,14 @@
 #   bash helios/repair/run.sh --step 1 [options]  # LOCAL only, 2 samples per attempt     (~5M tokens, <1 GPU-hour)
 #   bash helios/repair/run.sh --step 2 [options]  # adds BACK, 2 samples per attempt      (~5M more)
 #   bash helios/repair/run.sh --step 3 [options]  # all arms incl. FEEDBACK, 4 samples   (the full design, ~60M more)
+#   bash helios/repair/run.sh --stage2 [options]  # Stage 2 (DESIGN.md): recompile the original attempts, choose
+#                                                 # failed attempts on the hard problems, LOCAL x 4 samples, plus a
+#                                                 # prefill-cost benchmark; ~20-45M tokens, 2-4 A100-hours
 # Each step reuses everything the earlier steps generated and compiled. Run one at a time, a step only if the
 # previous DECISION line says so (DESIGN.md, "Cost ladder"), or all at once with --all, which runs every step.
 #
-# Options: --partition P (GPU) --cpu-partition P --account A --gres gpu:1 --gpus N (default 1; 4 for step 3, and
-#          with --all it sets step 3 only)
+# Options: --partition P (GPU) --cpu-partition P --account A --gres gpu:1 --gpus N (default 1; 4 for step 3 and
+#          for --stage2, and with --all it sets step 3 only)
 #
 # Sets up (once) a vLLM venv, the model and Lean + mathlib4, then submits chained jobs:
 #   1. lean-check (CPU):  build the Lean REPL if needed and recompile original attempts; must
@@ -24,10 +27,11 @@ set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$REPO"
 
-PARTITION="" CPU_PARTITION="" ACCOUNT="" GRES="gpu:1" NGPU="" SMOKE=0 STEP="" ALL=0
+PARTITION="" CPU_PARTITION="" ACCOUNT="" GRES="gpu:1" NGPU="" SMOKE=0 STEP="" ALL=0 STAGE2=0
 while [ $# -gt 0 ]; do
   case $1 in
     --all) ALL=1; shift ;;
+    --stage2) STAGE2=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --step) STEP=$2; shift 2 ;;
     --partition) PARTITION=$2; shift 2 ;;
@@ -41,7 +45,9 @@ while [ $# -gt 0 ]; do
 done
 WORK=$REPO/amu_work
 ROUT=$WORK/repair
-if [ $ALL = 1 ]; then
+if [ $STAGE2 = 1 ]; then
+  ROUT=$WORK/repair_stage2 NGPU=${NGPU:-4}
+elif [ $ALL = 1 ]; then
   NGPU3=${NGPU:-4}        # --gpus applies to step 3; the smoke test and steps 1-2 use 1 GPU
 elif [ $SMOKE = 1 ]; then
   LABEL=smoke GEN_ARGS="--limit-attempts 20 --samples 1 --arms local,back,feedback" NGPU=1 ROUT=$WORK/repair_smoke
@@ -50,7 +56,7 @@ else
     1) LABEL=step1 GEN_ARGS="--samples 2 --arms local" ;;
     2) LABEL=step2 GEN_ARGS="--samples 2 --arms local,back" ;;
     3) LABEL=step3 GEN_ARGS="--samples 4 --arms local,back,feedback"; NGPU=${NGPU:-4} ;;
-    *) echo "choose --all, --smoke or --step 1|2|3 (see --help)"; exit 2 ;;
+    *) echo "choose --all, --smoke, --step 1|2|3 or --stage2 (see --help)"; exit 2 ;;
   esac
 fi
 NGPU=${NGPU:-1}
@@ -68,6 +74,11 @@ command -v sbatch >/dev/null || die "sbatch not found: run this on the cluster's
 N=$(wc -l < helios/repair/data/pilot_attempts.jsonl)
 [ "$(ls helios/repair/data/ids | wc -l)" = "$N" ] || die "helios/repair/data is incomplete; is the clone complete?"
 echo "$N pilot attempts; output in $ROUT"
+if [ $STAGE2 = 1 ]; then
+  NO=$(find amu_data/token_ids/putnam85_rest_wp_8b -name '*.npz' ! -name '*.stats.npz' | wc -l)
+  [ "$NO" = 16640 ] || die "amu_data/token_ids/putnam85_rest_wp_8b has $NO attempts, expected 16640; is the clone complete?"
+  echo "$NO original attempts for Stage 2"
+fi
 
 say "python environment for vLLM ($RVENV)"
 if [ ! -x "$RVENV/bin/python" ]; then
@@ -144,7 +155,32 @@ submit_stage() {
   DEPS="$g:$a"
 }
 
-if [ $ALL = 1 ]; then
+# submit_stage2: originals (CPU array) -> choose2 -> generate (GPU array) + bench (GPU) -> compile -> analyze2
+submit_stage2() {
+  local out=$ROUT data=$ROUT/data nsh=4
+  local dep=(); [ -n "$DEPS" ] && dep=(--dependency=afterok:$DEPS --kill-on-invalid-dep=yes)
+  local o ch g b c a
+  o=$(ROUT=$out "${SB_CPU[@]}" ${dep[@]+"${dep[@]}"} --job-name=repair-s2-originals --time=12:00:00 --array=0-$((nsh - 1)) \
+      --output="$WORK/logs/repair-s2-originals-%A_%a.out" helios/repair/job.sh originals "$nsh")
+  ch=$(ROUT=$out "${SB_CPU[@]}" --dependency=afterok:$o --kill-on-invalid-dep=yes --cpus-per-task=4 --mem=32G \
+      --job-name=repair-s2-choose --time=02:00:00 --output="$WORK/logs/repair-s2-choose-%j.out" helios/repair/job.sh choose2)
+  g=$(ROUT=$out RDATA=$data "${SB_GPU[@]}" --dependency=afterok:$ch --kill-on-invalid-dep=yes --job-name=repair-s2-gen \
+      --time=12:00:00 --array=0-$((NGPU - 1)) --output="$WORK/logs/repair-s2-gen-%A_%a.out" \
+      helios/repair/job.sh generate "$NGPU" --samples 4 --arms local)
+  b=$(ROUT=$out RDATA=$data "${SB_GPU[@]}" --dependency=afterok:$ch --kill-on-invalid-dep=yes --job-name=repair-s2-bench \
+      --time=02:00:00 --output="$WORK/logs/repair-s2-bench-%j.out" helios/repair/job.sh bench)
+  c=$(ROUT=$out RDATA=$data "${SB_CPU[@]}" --dependency=afterany:$g --kill-on-invalid-dep=yes --job-name=repair-s2-compile \
+      --time=12:00:00 --output="$WORK/logs/repair-s2-compile-%j.out" helios/repair/job.sh compile)
+  # the analysis waits for the benchmark but runs without it if it failed (prompt tokens are then charged at alpha = 1)
+  a=$(ROUT=$out RDATA=$data "${SB_CPU[@]}" --dependency=afterok:$c,afterany:$b --kill-on-invalid-dep=yes --cpus-per-task=4 \
+      --mem=16G --job-name=repair-s2-analyze --time=02:00:00 --output="$WORK/logs/repair-s2-analyze-%j.out" \
+      helios/repair/job.sh analyze2)
+  echo "   originals $o (array of $nsh), choose $ch, generate $g (array of $NGPU), bench $b, compile $c, analyze $a"
+}
+
+if [ $STAGE2 = 1 ]; then
+  submit_stage2
+elif [ $ALL = 1 ]; then
   submit_stage smoke "$WORK/repair_smoke" 1 --limit-attempts 20 --samples 1 --arms local,back,feedback
   submit_stage step1 "$WORK/repair" 1 --samples 2 --arms local
   submit_stage step2 "$WORK/repair" 1 --samples 2 --arms local,back
@@ -156,6 +192,7 @@ fi
 cat <<EOF
 
 Submitted. Watch with: squeue -u \$USER     Logs: $WORK/logs/repair-*
-Each stage writes report_<stage>.txt (ending in a DECISION line) and <stage>_results.tar.gz in $REPO.
+Each stage writes report_<stage>.txt (ending in a DECISION line) and <stage>_results.tar.gz in $REPO
+(Stage 2: report_stage2.txt in $WORK/repair_stage2, and stage2_results.tar.gz).
 Send the result archives to Szymon. If a job fails or times out, run the same command again: finished work is kept.
 EOF

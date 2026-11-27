@@ -34,6 +34,27 @@ Each stage leaves `amu_work/repair*/report_<stage>.txt`, ending in a `DECISION:`
 | 2 | `bash helios/repair/run.sh --step 2 $OPTS` | under 1 A100-hour more (adds BACK) |
 | 3 | `bash helios/repair/run.sh --step 3 $OPTS --gpus 4` | about 6–12 A100-hours more (adds FEEDBACK, 4 samples) |
 
+## Stage 2 (LOCAL repair on the hard problems)
+
+Run after Stage 1, from the same clone. Why it's run and the decision rule are in [DESIGN.md](DESIGN.md), "Stage 2". *Using an AI coding agent?* Give it this prompt: "Follow `helios/repair/stage2/AGENT.md` from the `amu-rescore` branch of https://github.com/czajkowskis/optimizing-lean-agents-peano".
+
+```bash
+bash helios/repair/run.sh --stage2 $OPTS
+```
+
+It reuses the venv, the model, Lean and a passed Lean check. It then submits this chain:
+
+| Job | Where | What it does |
+|---|---|---|
+| `repair-s2-originals` | CPU array (4 jobs, up to 12 h each) | Rebuilds the 16,640 original attempts from `amu_data/` and recompiles them (`stage2/originals.py`). |
+| `repair-s2-choose` | CPU | Checks the rebuild against Stage 1 (`STAGE2_CHECK_OK`, or the chain stops), then chooses up to 64 failed attempts on each problem that at most 5/256 fresh attempts solve (`stage2/choose.py`). |
+| `repair-s2-gen` | GPU array (`--gpus`, default 4) | 4 LOCAL samples per chosen attempt (`generate.py`). 2–4 A100-hours in total. |
+| `repair-s2-bench` | 1 GPU, minutes | Measures prefill versus generation cost and prefix-cache hits (`stage2/bench.py`). |
+| `repair-s2-compile` | CPU | Compiles the samples (`compile.py`). |
+| `repair-s2-analyze` | CPU | Writes `amu_work/repair_stage2/report_stage2.txt`, which ends in a `DECISION:` line, and packs `stage2_results.tar.gz` and `stage2_originals.tar.gz`. |
+
+When the chain is done, send both archives to Szymon. If a job fails or times out, run the same command again.
+
 ## What happens
 
 `run.sh` takes 10–30 minutes on the login node. It:
@@ -73,4 +94,7 @@ The checks below use `amu_work/repair_smoke/report_smoke.txt` and the logs. The 
 | `data/selection.json` | The threshold, skip counts, per-problem pools and baseline rates. |
 | `generate.py`, `compile.py`, `analyze.py` | The three steps. |
 | `prover_funcs.py` | The prover's own code-extraction functions, loaded from its source files. |
+| `stage2/originals.py`, `stage2/choose.py`, `stage2/bench.py`, `stage2/analyze.py` | Stage 2: rebuild and recompile the originals, check them and choose the attempts, measure prefill cost, report and decide. |
+| `stage2/AGENT.md` | Instructions for an AI agent running Stage 2. |
+| `simulate_router.py` | Runs on the laptop after step 3. Simulates a Fresh / Repair / Terminate router from the compiled samples, scores it with the paper's AUC rule against fixed-k fresh sampling, and writes `report.txt`, `results.json` and `curves.png`. Usage: `uv run --no-project --with numpy --with matplotlib python helios/repair/simulate_router.py --compiled repair/compiled.jsonl --out repair/router_sim`. |
 | `run.sh`, `job.sh` | The Slurm wrapper. |

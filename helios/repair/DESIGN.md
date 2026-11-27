@@ -112,11 +112,60 @@ All arms use Goedel-Prover-V2-8B, bf16, temperature 1.0, the same vLLM version, 
 
 `analyze.py` applies these rules and prints the verdict. Its synthetic tests, with a crossover, an interaction without crossover, and no effect, give GO, INTERACTION WITHOUT CROSSOVER and STOP respectively.
 
-## Stage 2 (only if Stage 1 says go)
+## Stage 2: does LOCAL repair carry over to hard problems?
 
-- Add the 59 unsolved problems, starting with those whose failed attempts reach the furthest into the proof. A repair that solves a problem that 256 fresh attempts never solved is a headline result.
-- Scale up to about 100 attempts per problem.
-- Try a second model (Goedel-Prover-V2-32B) on a subset, so the effect isn't specific to one model.
+*Written on 2026-11-27, after Stage 1 and before any Stage-2 run. Run it with `run.sh --stage2` ([README.md](README.md)).*
+
+**Why, given that Stage 1 said STOP.** Stage 1's question, whether entropy should choose the repair, is answered: no (step 3, difference in differences +0.019, 95% CI [−0.004, +0.039]). The repair itself is a different question. `simulate_router.py` scores a Fresh / Repair / Terminate router with the paper's metric (cost AUC reduction over fixed-k fresh sampling, k = 1..64). On the 23 Stage-1 problems, one LOCAL repair per failure gives 21% (95% CI [+6, +33]), and four give 36%. Two things make this fragile:
+
+- **Where the gain comes from.** It comes from the hardest problems, and on three of them (`putnam_1971_b1`, `putnam_1993_a2`, `putnam_1995_a1`) it rests on 1 success in 160 samples.
+- **What a repair costs.** Charged at output tokens only (the paper's rule), repair wins. Charged with every prompt token at the FLOPs of a generated one, it is roughly break-even. Neither charge has been measured.
+
+Stage 2 tests both, with LOCAL only. It drops BACK, FEEDBACK and the entropy strata, and costs a few GPU-hours.
+
+**Data.** The Helios results Stage 1 chose from are not on the cluster. Stage 2 rebuilds the 65 `new65` problems × 256 attempts from their stored token ids (`amu_data/`), builds each attempt's code as the prover did, and recompiles it (`stage2/originals.py`). The 20 `old20` problems are left out: their token ids are not on AMU. Before anything is chosen, `stage2/choose.py` checks the rebuild against Stage 1, and the chain stops on any failure:
+
+- all 16,640 attempts are there;
+- the 632 Stage-1 pilot attempts of these problems rebuild to the same problem, statement, code and LOCAL cut;
+- per problem, the solved count matches Helios to within 2 attempts on the 17 Stage-1 problems;
+- the 63 compile-check originals keep their verdicts.
+
+Offline, without Lean, the rebuild already matches all 632 pilot attempts byte for byte.
+
+**Problems.** Those solved by at most 5 of the 256 fresh attempts (2%), including the never-solved ones. The three problems named above are among them, so Stage 2 re-tests exactly where Stage 1's gain came from.
+
+**Attempts.**
+- Up to 64 LOCAL-repairable failed attempts per problem, chosen with a fixed seed.
+- LOCAL-repairable means Stage 1's eligibility rule without its BACK-only part (the error at least 3 proof lines in):
+  - no token-limit hit;
+  - a Lean block;
+  - a positioned error in the model's block, after the statement;
+  - the error line starting on a token boundary.
+- The cut, the sampling and the 8,192-token cap are those of Stage 1.
+- 4 samples per attempt.
+
+**Cost measurement** (`stage2/bench.py`, one short GPU job):
+- **alpha:** the GPU time of one uncached prompt token in units of one generated token, from the prefill and decode throughput on the Stage-2 LOCAL prompts.
+- **Cache check:** a cold-versus-warm-cache test, to confirm that repairing an attempt just after generating it reuses its KV cache.
+
+The analysis reports the cost AUC with prompt tokens charged at the measured alpha, as well as at 1.
+
+**Budget.**
+- About 50–60 problems × 64 attempts × 4 samples, so up to 15,000 LOCAL samples and 20–45M new tokens: 2–4 A100-hours (under 1 hour of wall time on 4 GPUs).
+- The benchmark adds minutes.
+- Recompiling the originals runs as 4 CPU jobs of up to 12 hours each.
+
+**Decision rule (set now).** `stage2/analyze.py` prints it.
+
+- **GO** if LOCAL solves at least one problem that none of the 256 fresh attempts solved, **or** the 95% CI of the cost AUC reduction is above 0. The CI is for LOCAL r=1, output-token cost, on the test problems, or on all Stage-2 problems if fresh sampling solves none of the test ones.
+  - Next: add Repair as a router action on lemma targets, in the paper's agent.
+  - Any proof that solves a never-solved problem is saved to `solved_proofs/` and read by hand before it is claimed.
+- **STOP** otherwise. The Stage-1 gain does not carry over to hard problems. Write up Stage 1 as it is: entropy doesn't choose the repair, and cheap repair beats FEEDBACK per token on mid-difficulty problems.
+- **Either way,** report the cost AUC at the measured alpha. If repair loses once uncached prompt tokens are charged at that alpha, the result holds only with a prefix cache, and the write-up says so.
+
+**What Stage 2 can't tell.**
+- It is still whole-proof generation with one model, on the `new65` problems only.
+- The router is a fixed rule (r repairs per failure), not the paper's learned one.
 
 ## Budget (to be confirmed by the smoke test)
 
