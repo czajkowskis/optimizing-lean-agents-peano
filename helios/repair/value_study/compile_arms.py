@@ -15,8 +15,8 @@ def load(f):
     if f not in cache: cache[f] = np.load(f)["output_ids"]
     return cache[f]
 def response(g):
-    if g["arm"] not in SPLICED: return g["text"]
     k = (g["attempt"], g["arm"])
+    if g["arm"] not in SPLICED: return K[k].get("prefill", "") + g["text"]
     if k not in pre: pre[k] = tok.decode(kept_ids(K[k]["kept"], load), skip_special_tokens=True)
     return pre[k] + g["text"]
 out = f"{a.data}/compiled.jsonl"; done = set()

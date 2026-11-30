@@ -15,6 +15,8 @@ When a proof fails, a resumed attempt keeps two things: **reasoning**, which not
 
 "Fence" is the start of the final ` ```lean4 ` block. "Proof start" is the first proof line after the statement. "BACK cut" is 3 matched proof lines before Lean's first error, as in R1. Everything is spliced from stored token ids, so nothing is re-tokenized.
 
+> **Amendment 2 (2026-11-30) replaces the primary contrasts, RANDOM and adds the no-thinking baseline. See the end of this file.**
+
 **Core 2x2.** No arm writes new reasoning first, so lengths are similar.
 
 | | Cut at proof start (no prefix) | Cut at BACK (verified prefix) |
@@ -194,8 +196,60 @@ The three readings with "equivalent" missing from the first draft were added aft
 - **Proof start was wrong on lemma targets.** It was placed by line counts of the stored statement, which fits whole-proof targets but not lemma targets: 209 of 662 NONE/BLOCK cuts (32%) would have kept the first proof lines. It is now found from the theorem text, and `prep.py` stops unless every NONE header ends at the statement. Real Phase A data: 662/662; Stage 1: 872/872. BACK, PREFIX, SWAP and RANDOM cuts are unchanged except that RANDOM's earliest allowed line follows the proof start.
 - `prep.py` also rejects attempts with helper theorems before the main one (none in these data). No outcome was seen.
 
+### E0 early look (2026-11-30, at the user's request, job 27076619 still compiling)
+
+1,031 of 2,382 rows, including success counts per arm, were read before the job ended. On the 84 attempts (50 problems) with all 4 core arms compiled, 2 samples each: NONE 43/168 (150.9 per million new tokens), PREFIX 35 (167.9), BLOCK 24 (94.7), BACK 30 (146.0). Development data; no intervals computed, nothing changed in the arms or the analysis after the look.
+
+### E0 amendment 2 (2026-11-30, before E1; after the early E0 look above and a literature check)
+
+**Why.** The early E0 look (development data) suggested that NONE, with no thinking at all, is about as token-efficient as BACK. The literature check found that "thinking against no thinking, per token, in Lean" is already published ([NoThinking](https://arxiv.org/abs/2504.09858), [EconProver](https://aclanthology.org/2026.acl-long.2121.pdf)). EconProver also finds that CoT helps more on harder problems. So the question is now:
+
+> **After a failed proof, what is worth keeping: the thinking or the verified lines? And does either beat a fresh attempt that skips thinking?**
+
+"Thinking against no thinking" is **not** claimed as a contribution; it is a baseline.
+
+**Co-primary contrasts (replace C1 and C2; two-sided 97.5%, per output token, as before):**
+- **P1 = PREFIX / NONE:** do the verified lines add value when there is no reasoning?
+- **P2 = BACK / PREFIX:** is the failed reasoning an asset or an anchor? (C2, unchanged)
+
+BACK/NONE is their product, so it is not a third primary. It is **secondary, with BACK/BLOCK (old C1), SWAP, RANDOM, FEEDBACK and THINK+PREFIX**, Holm over those six. BLOCK/NONE is descriptive.
+
+| P1 | P2 | Reading |
+|---|---|---|
+| above 1 | below 1 (and per sample) | **Keep the lines, drop the thinking** (strongest for us) |
+| above 1 | above 1 | Both help |
+| above 1 | equivalent | Keep the lines; failed reasoning adds nothing to them |
+| below 1 | any | Kept lines hurt: start from the statement |
+| equivalent | above 1 | Reasoning helps a kept prefix; the prefix alone does not |
+| equivalent | equivalent | No-thinking matches the rest: close to NoThinking and EconProver. Report as a correction to repair claims, ours included |
+| equivalent | below 1 (and per sample) | Reasoning hurts and the prefix adds nothing |
+| interval contains 1 and is not equivalent | | Inconclusive |
+
+**Gate (replaces the one above):** continue for ICML only if PREFIX beats NONE (P1 above) or BACK beats NONE (secondary, Holm p < 0.05 and 97.5% interval above 1). Whether BACK beats *thinking* FRESH is still reported, but no longer enough.
+
+**RANDOM** now cuts at a uniformly chosen proof line **up to the error line** (the old version cut after the error in 42% of Stage 1 attempts, which is hopeless by construction). It tests whether BACK's 3 lines matter, not whether knowing the location matters.
+
+**Difficulty, set now:** a target is *hard* if thinking attempts a0-a7 of Phase A solved it at a rate below 0.25. P1, P2 and BACK/NONE are reported for hard and easier targets, descriptively. EconProver predicts thinking to do relatively better on hard ones.
+
+**New baseline run, E0b and E1b (`prep_nothink.py`, `analyze_nothink.py`):** no-thinking fresh attempts on **all 106** Phase A targets, against thinking attempts a8-a15 of the same targets (a0-a7 define difficulty, so it isn't circular), 32 samples per target:
+- **nt_fresh:** the prompt, then a prefill of `import Mathlib` and the statement. Same kind of start as NONE, but on every target and not from a failed attempt.
+- **nt_prompt:** the prompt with "Do not write any analysis...". No prefill, so it shows whether NONE's result is only the prefill. Lengths and the share that still reasons are reported.
+
+| Check before E1 | Rule |
+|---|---|
+| E0b: 106 targets x 2 samples of both arms | nt_fresh closes a block and keeps the statement on 90%; Lean system errors at most 5% |
+| nt_prompt ignores the instruction in more than half the samples | Reported, and not called "no-thinking" |
+| THINK+PREFIX or FEEDBACK hits the context cap in more than 25% of E0 samples | Dropped from E1 (cost), by this rule only; FEEDBACK stays as a baseline if it passes |
+| Lean system errors in E0 above 5% | E0 reported as failed on that check; fix before E1 |
+
+**Power.** P1 and P2 use the same numbers as C1 and C2 (97.5%, 50 problems): 0.97 at a true ratio of 1.5, 0.56 at 1.25. The gate needs an effect near 1.5x to be likely to pass.
+
+**Cost.** E1 core arms unchanged. E0b and E1b: 106 x 2 and 106 x 32 samples of two arms, about 12M tokens and 7,000 proofs: about 6 GPU-hours, cap 10. E1 cap 55 to **65**; total cap 271 to **291**.
+
+**Honesty.** The primaries changed after the E0 early look at 84 attempts of development data, and after the literature check. E1 uses different failures (Phase B) and new draws, so this is not selection on E1's outcomes, but the change must be reported. Nothing about E1's data was seen except BACK in R1. Code: synthetic worlds give the right reading in 0.60-1.00 of runs (40 each), with the rest mostly inconclusive; request builders tested on real Phase A inputs; GPU and Lean parts of the new arms not run.
+
 ## To decide before freezing
 
 1. Which 32B or third family to add in E3 (default: Goedel-32B, Kimina as fallback).
-2. The total cap (default 271 GPU-hours; the grant is shared).
+2. The total cap (default 291 GPU-hours; the grant is shared).
 3. Whether the E3 DeepSeek arms run in the other session or here.

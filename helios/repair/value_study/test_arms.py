@@ -46,8 +46,8 @@ for e in ok:
         C["swap n"] += 1; d = A[n, "swap"]["donor"]; C["swap donor same target, other attempt"] += d != n
         C["swap ends like prefix"] += t["swap"].endswith(t["prefix"])
         C["own continuation rebuilds code: swap"] += code_to_compile(e["lean4_code"], tok.decode(kept_ids(A[n, "swap"]["kept"], load) + ids[L["cut_back"]:].tolist(), skip_special_tokens=True))[0] == e["orig_code"]
-    if (n, "random") in A: C["random n"] += 1; C["random after error"] += A[n, "random"]["after_error"]
-for k, v in C.items(): print(f"  {k}: {v}" + ("" if k in ("swap n", "random n", "random after error") else f" of {C['swap n'] if k.startswith('swap') or k.endswith('swap') else len(ok)}"))
+    if (n, "random") in A: C["random n"] += 1; C["random cut after error"] += A[n, "random"]["kept"][0][2] > L["cut_local"]
+for k, v in C.items(): print(f"  {k}: {v}" + ("" if k in ("swap n", "random n", "random cut after error") else f" of {C['swap n'] if k.startswith('swap') or k.endswith('swap') else len(ok)}"))
 suf = chat_suffix(tok); tpl = open(f"{ROOT}/prover/template/prover/gp_seed_correction.md", encoding="utf-8").read(); n = same = th = 0
 for e in ok:
     if not e["feedback_ok"]: continue
@@ -59,3 +59,6 @@ for e in ok:
 print(f"FEEDBACK prompt equals Stage 1's: {same}/{n}; THINK+PREFIX prompt well formed: {th}/{n}; chat suffix {suf!r}")
 L = np.array([[e["loc"]["fence"], e["loc"]["proof_start"] - e["loc"]["fence"], e["loc"]["cut_back"] - e["loc"]["proof_start"]] for e in ok])
 print("mean tokens: reasoning %.0f, fence to proof start %.0f, kept proof prefix %.0f" % tuple(L.mean(0)))
+
+st = {r["problem_id"]: r["formal_statement"] for r in map(json.loads, open(f"{ROOT}/dataset/putnam_rewrite_solved.jsonl", encoding="utf-8"))}
+nt = sum(re.search(r":=\s*by\n$", nt_header(s)) is not None and "sorry" not in nt_header(s) and nt_header(s).startswith("import Mathlib") for s in st.values()); print(f"no-thinking headers end with ':= by': {nt}/{len(st)}")

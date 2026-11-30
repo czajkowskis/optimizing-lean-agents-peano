@@ -7,7 +7,8 @@ import difflib, hashlib, re
 import numpy as np
 
 SPLICED = ("none", "prefix", "block", "back", "swap", "random")   # continue from kept token ids
-TEXT = ("feedback", "think_prefix")                                # a new prompt; the model writes everything
+TEXT = ("feedback", "think_prefix")                               # a new prompt; the model writes everything
+NOTHINK = ("nt_fresh", "nt_prompt")                               # no-thinking fresh attempts, per target (amendment 2)                                # a new prompt; the model writes everything
 asc = lambda s: re.sub(r"[^\x21-\x7e]", "", s)                     # visible ASCII, as in choose.py and prep_local.py
 
 def pieces_of(tok): return np.array([tok.decode([i]) for i in range(len(tok))], dtype=object)
@@ -77,7 +78,6 @@ def build_arms(E, stage, back_lines=3):
     attempt, so a rerun gives the same requests. Returns {(attempt, arm): {"kept": [[ids_file, a, b], ...]}}."""
     by_t = {}
     for e in E: by_t.setdefault(e["target"], []).append(e)
-    frac = {e["attempt"]: (e["loc"]["err_index"] - back_lines) / len(e["loc"]["line_at"]) for e in E}
     out = {}
     for e in E:
         L, f, n = e["loc"], e["ids_file"], e["attempt"]
@@ -89,12 +89,10 @@ def build_arms(E, stage, back_lines=3):
         if others:
             o = others[_rng(stage, n, "swap").integers(len(others))]
             out[n, "swap"] = {"kept": [[o["ids_file"], 0, o["loc"]["fence"]], [f, L["fence"], L["cut_back"]]], "donor": o["attempt"]}
-        pool = sorted(a["attempt"] for a in E if a["target"] != e["target"])
-        usable = [i for i, t in enumerate(L["line_at"]) if t is not None and t >= L["proof_start"]]
-        if pool and usable:
-            fr = frac[pool[_rng(stage, n, "random").integers(len(pool))]]
-            want = int(fr * len(L["line_at"])); i = min(usable, key=lambda j: (abs(j - want), j))
-            out[n, "random"] = {"kept": [[f, 0, L["line_at"][i]]], "line": i, "after_error": bool(i > L["err_index"])}
+        usable = [k for k in range(L["err_index"] + 1) if L["line_at"][k] is not None and L["line_at"][k] >= L["proof_start"]]
+        if usable:      # a cut after the error is hopeless (amendment 2), so RANDOM is uniform over the lines up to the error line
+            k = usable[_rng(stage, n, "random").integers(len(usable))]
+            out[n, "random"] = {"kept": [[f, 0, L["line_at"][k]]], "line": k, "lines_kept_before_error": L["err_index"] - k}
     return out
 
 def kept_ids(kept, load):
@@ -118,3 +116,15 @@ def feedback_prompt(prompt_text, model_output, err_str, template, suffix, tok):
                                    tokenize=False, add_generation_prompt=True)
     mid = turn.split("@@U@@")[1].split("@@A@@"); tail = mid[1].split("@@F@@") 
     return prompt_text[: -len(suffix)] + mid[0] + model_output + tail[0] + template.format(prev_round_num=0, error_message_for_prev_round=err_str, informal_prefix="") + tail[1]
+
+def nt_header(statement):
+    """The opening of the answer the prompt asks for: import, statement, no proof."""
+    s = re.sub(r"(:=\s*(?:by)?)\s*sorry\s*$", r"\1", statement.rstrip()).rstrip()
+    s = s if re.search(r":=\s*by$", s) else re.sub(r":=$", ":= by", s)
+    return "import Mathlib\n\n" + s + "\n"
+
+def nt_prompts(prompt_text, statement, suffix):
+    assert prompt_text.endswith(suffix)
+    h = nt_header(statement)
+    return {"nt_fresh": (prompt_text + "```lean4\n" + h, "```lean4\n" + h),          # (prompt, what is already in the answer)
+            "nt_prompt": (prompt_text[: -len(suffix)] + "\n\nDo not write any analysis or explanation. Output only the Lean 4 code block." + suffix, "")}

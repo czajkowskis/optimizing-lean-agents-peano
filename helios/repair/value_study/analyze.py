@@ -5,7 +5,7 @@ bootstrap sample without successes stays finite. Bootstrap over problems."""
 import argparse, collections, json, os, re
 import numpy as np
 norm = lambda c: "".join(re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", c or "", flags=re.S)).split())
-SECONDARY = ("swap", "random", "feedback", "think_prefix")
+SECONDARY = ("none", "block", "swap", "random", "feedback", "think_prefix")     # BACK over each (amendment 2)
 
 class Data:
     def __init__(self, rows, problem, boot=10000, alpha=.2523):
@@ -34,16 +34,14 @@ def state(r):
     if r["ci975"][1] < 1: return "below"
     return "equivalent" if r["ci90"][0] > .8 and r["ci90"][1] < 1.25 else "inconclusive"
 
-def reading(c1, c2, c2_sample):
-    if "inconclusive" in (c1, c2): return "INCONCLUSIVE on " + " and ".join(n for n, c in (("C1", c1), ("C2", c2)) if c == "inconclusive") + f" (C1 {c1}, C2 {c2})"
-    if c1 == "below": return "KEPT PROOF LINES HURT: resample the whole block"
-    if c1 == "above" and c2 == "above": return "BOTH HELP: verified progress adds to cached reasoning"
-    if c1 == "above" and c2 == "below": return "REASONING IS AN ANCHOR" if c2_sample == "below" else "PREFIX cheaper per token, but per-sample success doesn't agree: no anchor claim"
-    if c1 == "above" and c2 == "equivalent": return "PREFIX MATTERS, failed reasoning adds nothing to it"
-    if c1 == "equivalent" and c2 == "equivalent": return "INTERCHANGEABLE: reasoning or prefix alone does as well as both"
-    if c1 == "equivalent" and c2 == "below": return "REASONING HURTS AND PREFIX ADDS NOTHING TO IT" if c2_sample == "below" else "PREFIX alone cheaper per token; no anchor claim"
-    if c1 == "equivalent" and c2 == "above": return "CACHED REASONING explains the gain"
-    return f"C1 {c1}, C2 {c2}: no preset reading"
+def reading(p1, p2, p2_sample):
+    """p1 = PREFIX/NONE, p2 = BACK/PREFIX (amendment 2)."""
+    if "inconclusive" in (p1, p2): return "INCONCLUSIVE on " + " and ".join(n for n, c in (("P1", p1), ("P2", p2)) if c == "inconclusive") + f" (P1 {p1}, P2 {p2})"
+    if p1 == "below": return "KEPT LINES HURT without reasoning: start from the statement"
+    if p1 == "above" and p2 == "below": return "KEEP THE LINES, DROP THE THINKING" if p2_sample == "below" else "PREFIX cheaper per token, per-sample success doesn't agree: no anchor claim"
+    if p1 == "above": return "BOTH HELP" if p2 == "above" else "KEEP THE LINES; failed reasoning adds nothing to them"
+    if p2 == "above": return "REASONING HELPS a kept prefix; the prefix alone does not"
+    return "NO-THINKING MATCHES the rest (close to NoThinking, EconProver)" if p2 == "equivalent" else "REASONING HURTS, prefix adds nothing" if p2_sample == "below" else "PREFIX cheaper than BACK, no anchor claim"
 
 def holm(ps):
     o, m, out = sorted(ps, key=ps.get), len(ps), {}; run = 0.
@@ -51,8 +49,8 @@ def holm(ps):
     return out
 
 def primary(D):
-    c1, c2, c2s = D.ratio("back", "block"), D.ratio("back", "prefix"), D.ratio("back", "prefix", per="sample")
-    return c1, c2, c2s, reading(state(c1), state(c2), state(c2s))
+    p1, p2, p2s = D.ratio("prefix", "none"), D.ratio("back", "prefix"), D.ratio("back", "prefix", per="sample")
+    return p1, p2, p2s, reading(state(p1), state(p2), state(p2s))
 
 def fresh_excess(rows, E, halves, D, alpha):
     ex = np.zeros(len(D.PR)); s = b = 0.
@@ -63,7 +61,7 @@ def fresh_excess(rows, E, halves, D, alpha):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--data", required=True); ap.add_argument("--samples", type=int, default=4); ap.add_argument("--alpha", type=float, default=.2523)
-    ap.add_argument("--boot", type=int, default=10000); ap.add_argument("--arms", default="none,prefix,block,back,swap,random,feedback,think_prefix"); a = ap.parse_args(); arms = a.arms.split(",")
+    ap.add_argument("--boot", type=int, default=10000); ap.add_argument("--difficulty", default=""); ap.add_argument("--arms", default="none,prefix,block,back,swap,random,feedback,think_prefix"); a = ap.parse_args(); arms = a.arms.split(",")
     E = {e["attempt"]: e for e in map(json.loads, open(f"{a.data}/attempts.jsonl", encoding="utf-8"))}; A = [r for r in map(json.loads, open(f"{a.data}/arms.jsonl", encoding="utf-8")) if r["arm"] in arms]
     R = [r for r in map(json.loads, open(f"{a.data}/compiled.jsonl", encoding="utf-8")) if r["arm"] in arms]
     assert len({r["id"] for r in R}) == len(R) == a.samples * len(A), f"incomplete: {len(R)} compiled, {a.samples * len(A)} expected"
@@ -77,26 +75,28 @@ if __name__ == "__main__":
         print(f"{x:13}{n:6} {np.mean([r['complete'] for r in v]):8.3f} {tk / n:7.0f} {np.mean([r['prompt_len'] for r in v]):7.0f} {sum(r['complete'] for r in v) / tk * 1e6:9.1f}  "
               f"{np.mean([bool(r.get('code')) and norm(r['code']) == norm(E[r['attempt']]['orig_code']) for r in v]):20.3f} {np.mean([len(c) for c in codes.values()] or [0]):22.2f} {np.mean([bool(r.get('system_errors')) for r in v]):16.3f}")
     f = lambda r: f"{r['est']:.2f}  97.5% CI [{r['ci975'][0]:.2f}, {r['ci975'][1]:.2f}]  90% CI [{r['ci90'][0]:.2f}, {r['ci90'][1]:.2f}]  {state(r)}  ({r['s']:.0f} vs {r['s2']:.0f} on {r['n']} failures)"
-    c1, c2, c2s, verdict = primary(D)
-    print("\nPRIMARY (per output token)\n  C1 BACK/BLOCK : ", f(c1), "\n  C2 BACK/PREFIX: ", f(c2), "\n  C2 per sample : ", f(c2s), "\n  C1 per sample : ", f(D.ratio("back", "block", per="sample")))
-    print(f"  prompts charged at {a.alpha}: C1 {f(D.ratio('back', 'block', a.alpha))}\n                          C2 {f(D.ratio('back', 'prefix', a.alpha))}")
-    print("  reasoning without a prefix, BLOCK/NONE:", f(D.ratio("block", "none"))); print("  prefix without reasoning, PREFIX/NONE: ", f(D.ratio("prefix", "none")))
+    p1, p2, p2s, verdict = primary(D)
+    print("\nPRIMARY (per output token)\n  P1 PREFIX/NONE : ", f(p1), "\n  P2 BACK/PREFIX : ", f(p2), "\n  P2 per sample  : ", f(p2s), "\n  P1 per sample  : ", f(D.ratio("prefix", "none", per="sample")))
+    print(f"  prompts charged at {a.alpha}: P1 {f(D.ratio('prefix', 'none', a.alpha))}\n                          P2 {f(D.ratio('back', 'prefix', a.alpha))}")
+    print("  BLOCK/NONE (failed reasoning, no lines):", f(D.ratio("block", "none")), "\n  BACK/BLOCK (lines given reasoning):     ", f(D.ratio("back", "block")))
     S = {x: D.ratio("back", x) for x in SECONDARY if x in arms}; H = holm({x: r["p"] for x, r in S.items()})
     print("\nSECONDARY (BACK over each, Holm over these)"); [print(f"  {x:13} {f(r)}  p {r['p']:.4f}, Holm {H[x]:.4f}") for x, r in S.items()]
     if "random" in arms:
-        late = {r["attempt"] for r in A if r["arm"] == "random" and r.get("after_error")}; early = {r["attempt"] for r in A if r["arm"] == "random"} - late
-        for nm, k in (("cut at or before the error", early), ("cut after the error", late)): print(f"  random, {nm}: {f(D.ratio('back', 'random', keep=k))}" if k else f"  random, {nm}: none")
+        print(f"  RANDOM keeps a uniformly chosen number of proof lines up to the error line (mean {np.mean([r['lines_kept_before_error'] for r in A if r['arm'] == 'random']):.1f} lines before it)")
     ex = D.PR; top = np.argsort([-sum(D.T["back"][t][0] for t in D.T["back"] if D.prob[t] == p) for p in ex])[:5]; keep = [t for t in E if D.prob[t] not in {ex[i] for i in top}]
-    print("\nwithout the 5 problems with most BACK successes: C1", f(D.ratio("back", "block", keep=keep)), "\n                                                 C2", f(D.ratio("back", "prefix", keep=keep)))
+    print("\nwithout the 5 problems with most BACK successes: P1", f(D.ratio("prefix", "none", keep=keep)), "\n                                                 P2", f(D.ratio("back", "prefix", keep=keep)))
     for nm, t in (("lemma", True), ("theorem", False)):
         k = [x for x, e in E.items() if bool(re.search(r"_l\d+", e["target"])) == t]
-        if k: print(f"{nm} targets: C1 {f(D.ratio('back', 'block', keep=k))}; C2 {f(D.ratio('back', 'prefix', keep=k))}")
-    gate_fresh = None
+        if k: print(f"{nm} targets: P1 {f(D.ratio('prefix', 'none', keep=k))}; P2 {f(D.ratio('back', 'prefix', keep=k))}")
+    if a.difficulty:
+        dv = json.load(open(a.difficulty)); print("\nBY DIFFICULTY (Phase A solve rate of the target, set before E1; hard = below 0.25)")
+        for nm, t in (("hard", True), ("easier", False)):
+            k = [x for x, e in E.items() if e["target"] in dv and (dv[e["target"]] < .25) == t]
+            if k: print(f"  {nm} ({len(k)} failures): P1 {f(D.ratio('prefix', 'none', keep=k))}\n        P2 {f(D.ratio('back', 'prefix', keep=k))}\n        BACK/NONE {f(D.ratio('back', 'none', keep=k))}")
     if os.path.exists(f"{a.data}/fresh_halves.json"):
         hv = json.load(open(f"{a.data}/fresh_halves.json")); print("\nAGAINST FRESH (cross-fit excess, 95% CI)")
         for x in arms:
             for al in (0., a.alpha):
                 s, b, ci = fresh_excess(by[x], E, hv, D, al); print(f"  {x:13} prompts x{al:<6} {s:.0f} vs {b:.1f} (ratio {s / max(b, 1e-9):.2f}) excess {s - b:+.1f} [{ci[0]:+.1f}, {ci[1]:+.1f}]")
-                if x == "back" and al: gate_fresh = ci[0] > 0
-    res = [state(c1) != "inconclusive", state(c2) != "inconclusive"]
-    print(f"\nREADING: {verdict}\nGATE: C1 resolved {res[0]}, C2 resolved {res[1]}, BACK beats FRESH with prompts charged {gate_fresh} -> " + ("CONTINUE for ICML" if any(res) and gate_fresh else "do not continue for ICML on this evidence"))
+    back_none = S["none"]["ci975"][0] > 1 and H["none"] < .05
+    print(f"\nREADING: {verdict}\nGATE: PREFIX beats NONE {state(p1) == 'above'}, BACK beats NONE (Holm) {back_none} -> " + ("CONTINUE: something kept from the failure beats not thinking" if state(p1) == "above" or back_none else "do not continue for ICML on this evidence"))

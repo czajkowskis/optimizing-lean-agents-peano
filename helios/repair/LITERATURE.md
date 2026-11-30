@@ -41,6 +41,16 @@ So BACK may mostly be reuse of reasoning. No run has tested this yet.
 | [Intermediate-State Reuse](https://arxiv.org/abs/2610.27662) | A | Composite math | Conditions under which reusing partial results is reliable, with cost bounds | Medium, theory |
 | [Generative Compilation](https://arxiv.org/abs/2607.13921) | A | Rust (includes ETH authors) | Compiler feedback on partial programs during generation | Low to medium |
 
+### 1b. Thinking against no thinking (added 2026-11-30)
+
+| Paper | Read | Finding | Overlap with us |
+|---|---|---|---|
+| [NoThinking](https://arxiv.org/abs/2504.09858) | S | R1-Distill models; on miniF2F and ProofNet no-thinking is comparable to thinking with 3.3-3.7x fewer tokens, with a Lean verifier | **Takes "is thinking worth its tokens"** |
+| [EconProver](https://aclanthology.org/2026.acl-long.2121.pdf) (ACL 2026) | S | Total generated tokens as the cost; 8 passes without CoT beat one with it (63.1% against 58.6%) on fewer tokens; CoT helps more on Olympiad-level problems; trained CoT switch | **Takes the per-token comparison in Lean provers** |
+| [Well Begun, Half Done](https://arxiv.org/abs/2512.15274) | A | Prefixes from incorrect outputs lower accuracy (up to 27.5% on AIME'24); from correct ones they help | "Failed reasoning hurts", informal, at the start of the trace |
+
+Still open in what was searched: separating failed reasoning from a *verified* proof prefix, against a no-thinking baseline, in formal proving.
+
 ## 2. Showing the model its failure often hurts
 
 | Paper | Read | Setting | Finding |
@@ -104,6 +114,7 @@ PREFIX-ONLY changes the prompt format, so first check that the prover handles a 
 - Entropy rollback (ROCODE). Our negative result is about a different decision: which repair to use.
 - A restart-point policy (Trellis).
 - Reusing one reasoning trace for several solutions (Fractured Sampling).
+- "Is thinking worth its tokens in Lean" (NoThinking, EconProver), and "failed reasoning hurts" alone (Well Begun, informal).
 - "First matched-token comparison" (2609.03436; in Lean, 2610.22698 for prompt repair).
 
 ## Focus, in order
