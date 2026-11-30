@@ -14,6 +14,7 @@ from transformers import AutoTokenizer
 tok = AutoTokenizer.from_pretrained(a.model); P = pieces_of(tok); suf = chat_suffix(tok)
 tpl = open(f"{ROOT}/prover/template/prover/gp_seed_correction.md", encoding="utf-8").read()
 E = [e for e in map(json.loads, open(a.elig, encoding="utf-8")) if e.get("cut_back") is not None]
+for e in E: e.setdefault("uid", e["attempt"])      # Phase A rows have no uid: there the attempt id is the uid
 stmt, comp, Q = {}, {}, {}
 for d in a.dirs:
     stmt.update({t["uid"]: t["formal_statement"] for t in json.load(open(f"{d}/input.json", encoding="utf-8"))})
@@ -33,7 +34,14 @@ for e in E:
     rebuilt = code_to_compile(e["lean4_code"], tok.decode(load(e["ids_file"])[L["fence"]:].tolist(), skip_special_tokens=True))[0]
     if rebuilt != e["orig_code"]: why["code not rebuilt from the fence"] += 1; continue
     ok.append({**e, "loc": L})
-print(f"located {len(ok)}/{len(E)} {dict(why)}; proof start {dict(collections.Counter(e['loc']['start_how'] for e in ok))}")
+print(f"located {len(ok)}/{len(E)} {dict(why)}")
+# independent strict check: NONE's kept text ends with the statement, nothing but comments after its ':= by'
+def clean(e):
+    t = tok.decode(load(e["ids_file"])[e["loc"]["fence"]:e["loc"]["proof_start"]].tolist()); m = re.sub(r"--[^\n]*|/-.*?-/", "", t, flags=re.S).rstrip()
+    return bool(re.search(r":=\s*by$", m)) and len(re.findall(r"(?m)^\s*(?:theorem|lemma)\s", m)) == 1
+dirty = [e["attempt"] for e in ok if not clean(e)]
+print(f"strict check: {len(ok) - len(dirty)}/{len(ok)} headers end at the statement", dirty[:5])
+assert not dirty, "a 'no proof yet' cut keeps proof text"
 LOCATE_OK = len(ok) >= .99 * len(E)
 A = build_arms(ok, a.stage)      # arms are built on all located failures, so a limited stage keeps its donors
 use = ok

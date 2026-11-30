@@ -188,6 +188,12 @@ Rates: 5.3M generated tokens per GPU-hour and 2,200 compiled proofs per GH200 no
 
 The three readings with "equivalent" missing from the first draft were added after the synthetic test and before any outcome.
 
+### E0 amendment 1 (2026-11-30, after job 27071078 failed before generating anything)
+
+- Job 27071078 (0.09 GPU-hours): Lean check 80/80, then `prep.py` stopped because Phase A rows have no `uid`. Fixed.
+- **Proof start was wrong on lemma targets.** It was placed by line counts of the stored statement, which fits whole-proof targets but not lemma targets: 209 of 662 NONE/BLOCK cuts (32%) would have kept the first proof lines. It is now found from the theorem text, and `prep.py` stops unless every NONE header ends at the statement. Real Phase A data: 662/662; Stage 1: 872/872. BACK, PREFIX, SWAP and RANDOM cuts are unchanged except that RANDOM's earliest allowed line follows the proof start.
+- `prep.py` also rejects attempts with helper theorems before the main one (none in these data). No outcome was seen.
+
 ## To decide before freezing
 
 1. Which 32B or third family to add in E3 (default: Goedel-32B, Kimina as fallback).

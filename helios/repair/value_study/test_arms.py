@@ -16,14 +16,15 @@ def load(f):
 C = collections.Counter(); why = collections.Counter(); how = collections.Counter(); ok = []
 # Stage 1 files don't store the error line number. The mapped line is found from cut_local, then passed back as err_line.
 for e in E:
-    e["target"] = e["problem"]; ids = load(e["ids_file"]); n_stmt = ns[e["problem"]]; code = e["orig_code"].split("\n"); found = None
+    e["target"] = e["problem"]; ids = load(e["ids_file"]); n_stmt = ns[e["problem"]]; code = e["orig_code"].split("\n"); found = None; why2 = None
     for ln in range(n_stmt + 1, len(code) + 1):
         L, r = locate(ids, e["orig_code"], ln, n_stmt, P)
         if L and L["cut_local"] == e["cut_local"]: found = L; break
-    if not found: why["no line reproduces cut_local"] += 1; continue
-    e["loc"] = found; ok.append(e); how[found["start_how"]] += 1
+        if L is None and r and ("helper" in r or "proof start" in r or "':= by'" in r or "BACK cut before" in r): why2 = r
+    if not found: why[why2 or r or "no line reproduces cut_local"] += 1; continue
+    e["loc"] = found; ok.append(e)
     C["cut_back equal"] += found["cut_back"] == e["cut_back"]
-print(f"located {len(ok)}/{len(E)} {dict(why)}; cut_back equals the stored one on {C['cut_back equal']}/{len(ok)}; proof start: {dict(how)}")
+print(f"located {len(ok)}/{len(E)} {dict(why)}; cut_back equals the stored one on {C['cut_back equal']}/{len(ok)}")
 A = build_arms(ok, "test"); A2 = build_arms(ok, "test"); assert A == A2, "not deterministic"
 print("requests per arm", dict(collections.Counter(a for _, a in A)))
 txt = {}

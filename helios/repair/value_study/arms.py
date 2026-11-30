@@ -12,6 +12,30 @@ asc = lambda s: re.sub(r"[^\x21-\x7e]", "", s)                     # visible ASC
 
 def pieces_of(tok): return np.array([tok.decode([i]) for i in range(len(tok))], dtype=object)
 
+_hide = lambda m: re.sub(r"[^\n]", " ", m.group())          # comments become spaces, so positions are kept
+
+def statement_end(block):
+    """Offset in the block of the first line after the main (last) theorem's ':= by', or (None, reason).
+    Line counts of the stored statement are not used: for lemma targets they don't match the block's layout.
+    Attempts that write their own helper proofs before the theorem are rejected, since a 'no proof yet' cut doesn't exist."""
+    t = re.sub(r"--[^\n]*", _hide, re.sub(r"/-.*?-/", _hide, block, flags=re.S))
+    th = list(re.finditer(r"(?m)^[ \t]*(?:theorem|lemma)\s", t))
+    if not th: return None, "no theorem in the block"
+    if len(th) > 1: return None, "helper theorem before the main one"
+    if re.search(r"(?m)^[ \t]*(?:noncomputable\s+)?(?:def|instance|abbrev)\s", t[: th[-1].start()]): return None, "helper definition before the main theorem"
+    depth = 0
+    for m in re.finditer(r":=|[(\[{⟨]|[)\]}⟩]|\n[ \t]*\n", t[th[-1].end():]):
+        g = m.group()
+        if g in "([{⟨": depth += 1
+        elif g in ")]}⟩": depth -= 1
+        elif g == ":=" and depth == 0:
+            i = th[-1].end() + m.end(); y = re.match(r"\s*by\b", t[i:])
+            if not y: continue                     # a 'let x := ...' inside the statement
+            j = i + y.end(); nl = t.find("\n", j)
+            if nl < 0 or t[j:nl].strip(): return None, "proof starts on the statement's line"
+            return nl + 1, None
+    return None, "no ':= by' after the statement"
+
 def locate(output_ids, code, err_line, n_stmt, pieces, back_lines=3):
     """(dict, None) or (None, reason). The line mapping and the LOCAL and BACK cuts are prep_local.local_cut's."""
     pc = pieces[np.asarray(output_ids)].tolist(); text = "".join(pc)
@@ -37,12 +61,12 @@ def locate(output_ids, code, err_line, n_stmt, pieces, back_lines=3):
     if at[k] is None: return None, "LOCAL cut not on a token boundary"
     if k < back_lines: return None, "error less than back_lines proof lines in"
     if at[k - back_lines] is None: return None, "BACK cut not on a token boundary"
-    # proof start: the line after the statement's last line if that line is matched, else the first matched proof line
-    how, ps = "first matched line", at[0]
-    if n_stmt - 1 in c2b and c2b[n_stmt - 1] + 1 < len(bl) and (p := hit(starts[c2b[n_stmt - 1] + 1])) is not None:
-        how, ps = "after statement", p
+    e, why = statement_end(b.group(1))
+    if e is None: return None, why
+    ps = hit(b0 + e)
     if ps is None: return None, "proof start not on a token boundary"
-    return dict(fence=fence, proof_start=ps, start_how=how, line_at=at, err_index=k, cut_local=at[k], cut_back=at[k - back_lines]), None
+    if ps > at[k - back_lines]: return None, "BACK cut before the proof start"
+    return dict(fence=fence, proof_start=ps, line_at=at, err_index=k, cut_local=at[k], cut_back=at[k - back_lines]), None
 
 def _rng(*key): return np.random.default_rng(int.from_bytes(hashlib.sha256("|".join(map(str, key)).encode()).digest()[:8], "little"))
 
