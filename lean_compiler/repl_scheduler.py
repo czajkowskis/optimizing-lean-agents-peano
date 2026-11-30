@@ -42,10 +42,12 @@ REPL_MEM_LOG_INTERVAL = float(5.0)  # seconds
 
 HOME_DIR = os.path.expanduser('~')
 
-DEFAULT_LAKE_PATH = f'{HOME_DIR}/.elan/bin/lake'
+# Overridable for clusters where Lean lives elsewhere (on Helios: an aarch64 Lean build and a shared mathlib4),
+# as in the original Helios run's local patch; the defaults are unchanged.
+DEFAULT_LAKE_PATH = os.environ.get('LAKE_PATH', f'{HOME_DIR}/.elan/bin/lake')
 
 
-DEFAULT_LEAN_WORKSPACE="mathlib4/"
+DEFAULT_LEAN_WORKSPACE = os.environ.get('LEAN_WORKSPACE', "mathlib4/")
 
 
 
